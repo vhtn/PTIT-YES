@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
-  View, Text, StyleSheet, Animated, TouchableOpacity, Alert, Easing, Linking, ActivityIndicator, Vibration
+  View, Text, StyleSheet, ScrollView, Animated, TouchableOpacity, Alert, Easing, Linking, ActivityIndicator, Vibration, Platform
 } from 'react-native';
 import { Audio } from 'expo-av';
 import * as Speech from 'expo-speech';
@@ -11,6 +11,7 @@ import { cancelSos, triggerSos } from '../services/api';
 import { useRoute, useNavigation } from '@react-navigation/native';
 import { Button } from '../components/Button';
 import { useAppStore } from '../store/useAppStore';
+import { webAudioManager } from '../services/audioManager';
 
 export const SosSendingScreen = () => {
   const route = useRoute<any>();
@@ -29,29 +30,30 @@ export const SosSendingScreen = () => {
   useEffect(() => {
     // Play urgent siren sound
     const playAlarm = async () => {
-      try {
-        const { sound } = await Audio.Sound.createAsync(
-          { uri: 'https://assets.mixkit.co/active_storage/sfx/951/951-preview.mp3' }, // Siren
-          { isLooping: true, volume: 1.0 }
-        );
-        soundRef.current = sound;
-        await sound.playAsync();
-      } catch (e) {
-        console.log('Error playing alarm', e);
+      if (Platform.OS === 'web') {
+        webAudioManager.playSosAlarm();
+      } else {
+        try {
+          await Audio.setAudioModeAsync({
+            allowsRecordingIOS: false,
+            staysActiveInBackground: true,
+            playsInSilentModeIOS: true,
+            shouldDuckAndroid: true,
+            playThroughEarpieceAndroid: false,
+          });
+          const { sound } = await Audio.Sound.createAsync(
+            require('../../assets/sos-final.mp3'),
+            { isLooping: true, volume: 1.0 }
+          );
+          soundRef.current = sound;
+          await sound.playAsync();
+        } catch (e) {
+          console.log('Error playing alarm', e);
+        }
       }
     };
 
-    const startSpeechAlert = () => {
-      const message = `${elderUser?.name || 'Ông'} cần được hỗ trợ.`;
-      const speak = () => {
-        Speech.speak(message, { language: 'vi-VN', rate: 0.9, pitch: 1.0 });
-      };
-      speak();
-      speechIntervalRef.current = setInterval(speak, 5000);
-    };
-
     playAlarm();
-    startSpeechAlert();
 
     // Pulse animation
     Animated.loop(
@@ -76,10 +78,11 @@ export const SosSendingScreen = () => {
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
       if (speechIntervalRef.current) clearInterval(speechIntervalRef.current);
-      Speech.stop();
-      if (soundRef.current) {
-        soundRef.current.stopAsync();
-        soundRef.current.unloadAsync();
+      
+      if (Platform.OS === 'web') {
+        webAudioManager.stopSosAlarm();
+      } else if (soundRef.current) {
+        soundRef.current.stopAsync().then(() => soundRef.current?.unloadAsync());
       }
     };
   }, []);
@@ -99,15 +102,18 @@ export const SosSendingScreen = () => {
     }
 
     // 2. Call primary contact
-    Linking.openURL('tel:0962664000').catch(() => {});
+    Linking.openURL('tel:0385075856').catch(() => {});
   };
 
   const handleCancel = async () => {
     if (speechIntervalRef.current) clearInterval(speechIntervalRef.current);
-    Speech.stop();
-    if (soundRef.current) {
+    
+    if (Platform.OS === 'web') {
+      webAudioManager.stopSosAlarm();
+    } else if (soundRef.current) {
       await soundRef.current.stopAsync();
     }
+    
     Vibration.cancel();
     if (timerRef.current) clearInterval(timerRef.current);
     try {
@@ -120,119 +126,151 @@ export const SosSendingScreen = () => {
 
   const handleReturnHome = async () => {
     if (speechIntervalRef.current) clearInterval(speechIntervalRef.current);
-    Speech.stop();
-    if (soundRef.current) {
+    
+    if (Platform.OS === 'web') {
+      webAudioManager.stopSosAlarm();
+    } else if (soundRef.current) {
       await soundRef.current.stopAsync();
     }
+    
     Vibration.cancel();
     navigation.navigate('ElderlyHome');
   };
 
   return (
     <SafeAreaView style={[styles.safe, isSent && styles.safeSent]}>
-      <View style={styles.header}>
-        <Text style={[styles.title, isSent && styles.titleSent]}>
-          {isSent ? 'ĐANG GỌI CỨU TRỢ\nKHẨN CẤP' : 'CHUẨN BỊ GỬI\nYÊU CẦU SOS'}
-        </Text>
-      </View>
+      <ScrollView
+        contentContainerStyle={styles.scroll}
+        showsVerticalScrollIndicator={false}
+        bounces={false}
+      >
+        {/* Title */}
+        <View style={styles.header}>
+          <Text style={[styles.title, isSent && styles.titleSent]}>
+            {isSent ? 'ĐANG GỌI CỨU TRỢ\nKHẨN CẤP' : 'CHUẨN BỊ GỬI\nYÊU CẦU SOS'}
+          </Text>
+        </View>
 
-      <View style={styles.sosWrapper}>
-        <Animated.View style={[styles.sosRing, { transform: [{ scale: pulseAnim }] }]} />
-        <View style={[styles.sosCircle, isSent && styles.sosCircleSent]}>
-          {isSent ? (
-            <MaterialIcons name="emergency-share" size={80} color={theme.colors.text.inverse} />
+        {/* SOS Circle */}
+        <View style={styles.sosWrapper}>
+          <Animated.View style={[styles.sosRing, { transform: [{ scale: pulseAnim }] }]} />
+          <View style={[styles.sosCircle, isSent && styles.sosCircleSent]}>
+            {isSent ? (
+              <MaterialIcons name="emergency-share" size={60} color={theme.colors.text.inverse} />
+            ) : (
+              <Text style={styles.countdownText}>{countdown}</Text>
+            )}
+          </View>
+        </View>
+
+        {/* Contact Info */}
+        <View style={styles.infoContainer}>
+          <View style={styles.avatarContainer}>
+            <View style={styles.avatar}>
+               <MaterialIcons name="person" size={40} color={theme.colors.text.secondary} />
+            </View>
+            <View style={styles.callBadge}>
+              <MaterialIcons name="call" size={18} color={theme.colors.text.inverse} />
+            </View>
+          </View>
+          <Text style={styles.contactName}>Tuấn - Con trai</Text>
+          <Text style={styles.statusText}>
+            {isSent ? 'Vị trí của ông đã được chia sẻ.\nCon đang đến với ông.' : 'Hệ thống đang chuẩn bị kết nối...'}
+          </Text>
+        </View>
+
+        {/* Action area — always below all text */}
+        <View style={styles.actionArea}>
+          {!isSent ? (
+            <TouchableOpacity style={styles.cancelBtn} onPress={handleCancel}>
+              <Text style={styles.cancelText}>HỦY (Nếu nhấn nhầm)</Text>
+            </TouchableOpacity>
           ) : (
-            <Text style={styles.countdownText}>{countdown}</Text>
+            <>
+              <View style={styles.sentBadge}>
+                <ActivityIndicator color={theme.colors.text.inverse} size="large" />
+                <Text style={styles.sentBadgeText}>Đang giữ kết nối...</Text>
+              </View>
+
+              <TouchableOpacity style={styles.homeBtn} onPress={handleReturnHome}>
+                <Text style={styles.homeBtnText}>QUAY LẠI TRANG CHỦ</Text>
+              </TouchableOpacity>
+            </>
           )}
         </View>
-      </View>
 
-      <View style={styles.infoContainer}>
-        <View style={styles.avatarContainer}>
-          <View style={styles.avatar}>
-             <MaterialIcons name="person" size={50} color={theme.colors.text.secondary} />
-          </View>
-          <View style={styles.callBadge}>
-            <MaterialIcons name="call" size={24} color={theme.colors.text.inverse} />
-          </View>
-        </View>
-        <Text style={styles.contactName}>Nhung - Con gái</Text>
-        <Text style={styles.statusText}>
-          {isSent ? 'Vị trí của ông đã được chia sẻ.\nCon đang đến với ông.' : 'Hệ thống đang chuẩn bị kết nối...'}
-        </Text>
-      </View>
-
-      {!isSent ? (
-        <TouchableOpacity style={styles.cancelBtn} onPress={handleCancel}>
-          <Text style={styles.cancelText}>HỦY (Nếu nhấn nhầm)</Text>
-        </TouchableOpacity>
-      ) : (
-        <View style={styles.sentContainer}>
-          <View style={styles.sentBadge}>
-            <ActivityIndicator color={theme.colors.text.inverse} size="large" />
-            <Text style={styles.sentBadgeText}>Đang giữ kết nối...</Text>
-          </View>
-          
-          <TouchableOpacity style={styles.homeBtn} onPress={handleReturnHome}>
-            <Text style={styles.homeBtnText}>QUAY LẠI TRANG CHỦ</Text>
-          </TouchableOpacity>
-        </View>
-      )}
+      </ScrollView>
     </SafeAreaView>
   );
 };
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: '#FFF0F0', alignItems: 'center', padding: theme.spacing.m },
+  safe: { flex: 1, backgroundColor: '#FFF0F0' },
   safeSent: { backgroundColor: theme.colors.primary },
-  header: { marginTop: theme.spacing.xxl, marginBottom: theme.spacing.xxl },
-  title: { 
-    fontSize: theme.typography.elder.title, fontWeight: '900', 
-    color: theme.colors.primary, textAlign: 'center', lineHeight: 40 
+  scroll: {
+    flexGrow: 1,
+    alignItems: 'center',
+    paddingHorizontal: theme.spacing.m,
+    paddingBottom: theme.spacing.xl,
+  },
+  header: { marginTop: theme.spacing.l, marginBottom: theme.spacing.s },
+  title: {
+    fontSize: theme.typography.elder.title, fontWeight: '900',
+    color: theme.colors.primary, textAlign: 'center', lineHeight: 34
   },
   titleSent: { color: theme.colors.text.inverse },
-  sosWrapper: { 
-    width: 240, height: 240, alignItems: 'center', justifyContent: 'center', 
-    marginBottom: theme.spacing.xxl 
+  sosWrapper: {
+    width: 200, height: 200, alignItems: 'center', justifyContent: 'center',
+    marginBottom: theme.spacing.l
   },
-  sosRing: { 
-    position: 'absolute', width: '100%', height: '100%', borderRadius: 120, 
-    backgroundColor: 'rgba(227, 45, 45, 0.15)' 
+  sosRing: {
+    position: 'absolute', width: '100%', height: '100%', borderRadius: 100,
+    backgroundColor: 'rgba(227, 45, 45, 0.15)'
   },
-  sosCircle: { 
-    width: 180, height: 180, borderRadius: 90, backgroundColor: theme.colors.surface,
-    alignItems: 'center', justifyContent: 'center', elevation: 10,
-    borderWidth: 10, borderColor: theme.colors.primary,
+  sosCircle: {
+    width: 150, height: 150, borderRadius: 75, backgroundColor: theme.colors.surface,
+    alignItems: 'center', justifyContent: 'center', elevation: 8,
+    borderWidth: 8, borderColor: theme.colors.primary,
   },
   sosCircleSent: { backgroundColor: theme.colors.primary, borderColor: theme.colors.surface },
-  countdownText: { fontSize: 80, fontWeight: '900', color: theme.colors.primary },
-  infoContainer: { alignItems: 'center', flex: 1 },
-  avatarContainer: { position: 'relative', marginBottom: theme.spacing.m },
-  avatar: { 
-    width: 100, height: 100, borderRadius: 50, backgroundColor: theme.colors.neutral,
+  countdownText: { fontSize: 64, fontWeight: '900', color: theme.colors.primary },
+
+  // Contact info — no flex:1, chiều cao tự nhiên
+  infoContainer: { alignItems: 'center', marginBottom: theme.spacing.m },
+  avatarContainer: { position: 'relative', marginBottom: theme.spacing.s },
+  avatar: {
+    width: 80, height: 80, borderRadius: 40, backgroundColor: theme.colors.neutral,
     alignItems: 'center', justifyContent: 'center', borderWidth: 4, borderColor: theme.colors.surface
   },
-  callBadge: { 
-    position: 'absolute', bottom: 0, right: 0, 
-    width: 40, height: 40, borderRadius: 20, backgroundColor: theme.colors.success,
+  callBadge: {
+    position: 'absolute', bottom: 0, right: -5,
+    width: 32, height: 32, borderRadius: 16, backgroundColor: theme.colors.success,
     alignItems: 'center', justifyContent: 'center'
   },
-  contactName: { fontSize: theme.typography.elder.header, fontWeight: 'bold', marginBottom: theme.spacing.s },
-  statusText: { 
-    fontSize: theme.typography.elder.body, color: theme.colors.text.secondary, 
-    textAlign: 'center', lineHeight: 30 
+  contactName: {
+    fontSize: theme.typography.elder.header, fontWeight: 'bold',
+    marginBottom: 4,
   },
-  cancelBtn: { 
-    backgroundColor: theme.colors.neutral, paddingVertical: 20, paddingHorizontal: 40, 
-    borderRadius: theme.borderRadius.l, marginBottom: theme.spacing.xl 
+  statusText: {
+    fontSize: theme.typography.elder.body, color: theme.colors.text.secondary,
+    textAlign: 'center', lineHeight: 24
+  },
+
+  // Action area — luôn nằm dưới cùng, không chồng chéo
+  actionArea: { width: '100%', alignItems: 'center', gap: theme.spacing.m },
+  cancelBtn: {
+    backgroundColor: theme.colors.neutral, paddingVertical: 20, paddingHorizontal: 40,
+    borderRadius: theme.borderRadius.l,
   },
   cancelText: { fontSize: theme.typography.elder.body, fontWeight: 'bold', color: theme.colors.text.primary },
-  sentContainer: { width: '100%', alignItems: 'center', marginBottom: theme.spacing.xl },
-  sentBadge: { alignItems: 'center', gap: 10, marginBottom: theme.spacing.xl },
+  sentBadge: { alignItems: 'center', gap: 10 },
   sentBadgeText: { fontSize: theme.typography.elder.body, color: theme.colors.text.inverse, fontWeight: 'bold' },
-  homeBtn: { 
-    backgroundColor: 'rgba(255,255,255,0.2)', paddingVertical: 18, paddingHorizontal: 40, 
-    borderRadius: theme.borderRadius.l, borderWidth: 2, borderColor: theme.colors.surface
+  homeBtn: {
+    width: '100%',
+    backgroundColor: 'rgba(255,255,255,0.2)', paddingVertical: 18,
+    borderRadius: theme.borderRadius.l, borderWidth: 2, borderColor: theme.colors.surface,
+    alignItems: 'center',
   },
   homeBtnText: { fontSize: theme.typography.elder.body, fontWeight: 'bold', color: theme.colors.text.inverse },
 });
+

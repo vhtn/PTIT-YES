@@ -1,7 +1,7 @@
 import React, { useState, useCallback, useRef, useEffect } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
-  Image, ActivityIndicator, Dimensions, Animated, Easing
+  Image, ActivityIndicator, Dimensions, Animated, Easing, Platform, Alert
 } from 'react-native';
 import { Audio } from 'expo-av';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -10,6 +10,8 @@ import { theme } from '../theme/theme';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { Card } from '../components/Card';
 import { useAppStore } from '../store/useAppStore';
+import { webAudioManager } from '../services/audioManager';
+import Svg, { Circle } from 'react-native-svg';
 
 const CAMERAS = [
   { label: 'Phòng khách', status: 'Bình thường', image: 'https://images.unsplash.com/photo-1524758631624-e2822e304c36?w=600' },
@@ -22,9 +24,14 @@ export const CaregiverDashboard = () => {
   const [statusText, setStatusText] = useState('Đang hoạt động bình thường');
   const [sosAlertData, setSosAlertData] = useState<any>(null);
   const [liveFrame, setLiveFrame] = useState<string | null>(null);
+  const [prevLiveFrame, setPrevLiveFrame] = useState<string | null>(null);
+  const frameRef = useRef<string | null>(null);
   const frameTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const flashAnim = useRef(new Animated.Value(0)).current;
   const soundRef = useRef<Audio.Sound | null>(null);
+  const isWeb = Platform.OS === 'web';
+  // Track if user has interacted with page (for iOS audio unlock)
+  const audioUnlockedRef = useRef(false);
 
   const {
     elderUser,
@@ -36,25 +43,61 @@ export const CaregiverDashboard = () => {
     activeSos
   } = useAppStore();
 
+  // Hàm unlock audio iOS - gọi trong mọi user gesture
+  const unlockAudioIfNeeded = useCallback(async () => {
+    if (audioUnlockedRef.current) return;
+    audioUnlockedRef.current = true;
+    if (isWeb) {
+      await webAudioManager.unlock();
+    } else {
+      try {
+        await Audio.setAudioModeAsync({
+          allowsRecordingIOS: false,
+          staysActiveInBackground: true,
+          playsInSilentModeIOS: true,
+          shouldDuckAndroid: true,
+          playThroughEarpieceAndroid: false,
+        });
+      } catch (e) {}
+    }
+  }, [isWeb]);
+
   useEffect(() => {
     const playAlarm = async () => {
-      try {
-        const { sound } = await Audio.Sound.createAsync(
-          { uri: 'https://assets.mixkit.co/active_storage/sfx/951/951-preview.mp3' },
-          { isLooping: true, volume: 1.0 }
-        );
-        soundRef.current = sound;
-        await sound.playAsync();
-      } catch (e) {
-        console.log('Error playing alarm', e);
+      if (isWeb) {
+        // Web (iOS Safari): dùng Web Audio API
+        await webAudioManager.playSosAlarm();
+      } else {
+        // Native iOS/Android: dùng expo-av
+        try {
+          await Audio.setAudioModeAsync({
+            allowsRecordingIOS: false,
+            staysActiveInBackground: true,
+            playsInSilentModeIOS: true,
+            shouldDuckAndroid: true,
+            playThroughEarpieceAndroid: false,
+          });
+          const { sound } = await Audio.Sound.createAsync(
+            require('../../assets/sos-final.mp3'),
+            { isLooping: true, volume: 1.0 }
+          );
+          soundRef.current = sound;
+          await sound.playAsync();
+        } catch (e) {
+          console.log('Error playing alarm', e);
+        }
       }
     };
 
     const stopAlarm = async () => {
-      if (soundRef.current) {
-        await soundRef.current.stopAsync();
-        await soundRef.current.unloadAsync();
-        soundRef.current = null;
+      if (isWeb) {
+        webAudioManager.stopSosAlarm();
+      } else {
+        if (soundRef.current) {
+          await soundRef.current.stopAsync();
+          await soundRef.current.unloadAsync();
+          soundRef.current = null;
+        }
       }
     };
 
@@ -74,15 +117,19 @@ export const CaregiverDashboard = () => {
     return () => {
       stopAlarm();
     };
-  }, [sosAlertData]);
+  }, [sosAlertData, isWeb]);
 
   const handleStopAlarmAndNavigate = async (screen: string, params?: any) => {
-    if (soundRef.current) {
-      try {
-        await soundRef.current.stopAsync();
-        await soundRef.current.unloadAsync();
-        soundRef.current = null;
-      } catch (e) {}
+    if (isWeb) {
+      webAudioManager.stopSosAlarm();
+    } else {
+      if (soundRef.current) {
+        try {
+          await soundRef.current.stopAsync();
+          await soundRef.current.unloadAsync();
+          soundRef.current = null;
+        } catch (e) {}
+      }
     }
     setSosAlertData(null);
     navigation.navigate(screen, params);
@@ -125,12 +172,16 @@ export const CaregiverDashboard = () => {
         socket.off('video_frame');
         socket.on('video_frame', (data: any) => {
           if (data && data.frame) {
+            setPrevLiveFrame(frameRef.current);
+            frameRef.current = data.frame;
             setLiveFrame(data.frame);
             if (frameTimeoutRef.current) {
               clearTimeout(frameTimeoutRef.current);
             }
             frameTimeoutRef.current = setTimeout(() => {
               setLiveFrame(null);
+              setPrevLiveFrame(null);
+              frameRef.current = null;
             }, 3000);
           }
         });
@@ -144,6 +195,12 @@ export const CaregiverDashboard = () => {
       };
     }, [activeTab, initSocket, loadElderUser, setupSocketListeners, removeSocketListeners, navigation])
   );
+
+  // Unlock audio trên iOS web khi trang load xong - yêu cầu user interaction
+  // Dùng một invisible overlay để capture interaction đầu tiên
+  const handleFirstInteraction = useCallback(() => {
+    unlockAudioIfNeeded();
+  }, [unlockAudioIfNeeded]);
 
   const meds = elderUser?.elderProfile?.medications || [];
   const takenCount = meds.filter((m: any) => m.status === 'TAKEN').length;
@@ -165,7 +222,11 @@ export const CaregiverDashboard = () => {
   }
 
   return (
-    <SafeAreaView style={styles.safe}>
+    <SafeAreaView
+      style={styles.safe}
+      // Capture touch để unlock iOS audio ngay lần đầu user chạm vào màn hình
+      onTouchStart={handleFirstInteraction}
+    >
       {sosAlertData && (
         <Animated.View style={[styles.sosOverlay, { backgroundColor }]}>
           <MaterialIcons name="report-problem" size={100} color="white" />
@@ -192,20 +253,27 @@ export const CaregiverDashboard = () => {
       <View style={styles.header}>
         <View style={styles.headerLeft}>
           <Text style={styles.brand}>An Gia</Text>
+          {/* Nút KÍCH HOẠT: cực kỳ quan trọng cho iOS Safari - phải tap 1 lần để unlock audio */}
           <TouchableOpacity 
-            style={[styles.badge, { backgroundColor: theme.colors.primary }]}
+            style={[
+              styles.badge,
+              { backgroundColor: audioUnlockedRef.current ? theme.colors.success : theme.colors.primary }
+            ]}
             onPress={async () => {
-              try {
-                await Audio.setAudioModeAsync({ playsInSilentModeIOS: true });
-                const { sound } = await Audio.Sound.createAsync(
-                  { uri: 'https://assets.mixkit.co/active_storage/sfx/2568/2568-preview.mp3' }, // Short beep to unlock
-                  { shouldPlay: true, volume: 0.1 }
+              await unlockAudioIfNeeded();
+              if (isWeb) {
+                // Preload âm thanh ngay sau khi unlock
+                await webAudioManager.unlock();
+                Alert.alert(
+                  '🔊 Âm thanh đã sẵn sàng',
+                  'Hệ thống cảnh báo SOS đã được kích hoạt. Bạn sẽ nghe thấy tiếng còi khi có SOS.'
                 );
-                Alert.alert("Thông báo", "Hệ thống âm thanh khẩn cấp đã sẵn sàng.");
-              } catch (e) {}
+              } else {
+                Alert.alert('✅ Thông báo', 'Hệ thống âm thanh khẩn cấp đã sẵn sàng.');
+              }
             }}
           >
-            <Text style={[styles.badgeText, { color: 'white' }]}>KÍCH HOẠT ÂM THANH SOS</Text>
+            <Text style={[styles.badgeText, { color: 'white' }]}>🔔 KÍCH HOẠT ÂM THANH</Text>
           </TouchableOpacity>
         </View>
         <TouchableOpacity style={styles.bellBtn} onPress={() => loadElderUser()}>
@@ -256,9 +324,15 @@ export const CaregiverDashboard = () => {
               <Text style={styles.medSubText}>liều thuốc hôm nay</Text>
             </View>
             <View style={styles.circularProgress}>
-               <View style={[styles.progressRing, { borderColor: theme.colors.success, borderWidth: 8 }]}>
-                  <Text style={styles.progressPercent}>{Math.round(progress * 100)}%</Text>
-               </View>
+              <Svg width="80" height="80" viewBox="0 0 80 80" style={{ position: 'absolute' }}>
+                <Circle cx="40" cy="40" r="36" stroke={theme.colors.neutral} strokeWidth="8" fill="none" />
+                <Circle cx="40" cy="40" r="36" stroke={theme.colors.success} strokeWidth="8" fill="none"
+                        strokeDasharray={2 * Math.PI * 36}
+                        strokeDashoffset={2 * Math.PI * 36 * (1 - progress)}
+                        strokeLinecap="round" 
+                        rotation="-90" origin="40, 40" />
+              </Svg>
+              <Text style={styles.progressPercent}>{Math.round(progress * 100)}%</Text>
             </View>
           </View>
         </Card>
@@ -275,11 +349,15 @@ export const CaregiverDashboard = () => {
         {CAMERAS.map((cam, idx) => {
           const isLiveCam = idx === 0 && liveFrame;
           const imageUri = isLiveCam ? `data:image/jpeg;base64,${liveFrame}` : cam.image;
+          const prevImageUri = isLiveCam && prevLiveFrame ? `data:image/jpeg;base64,${prevLiveFrame}` : null;
           
           return (
             <View key={idx} style={styles.cameraWrapper}>
-              <Image source={{ uri: imageUri }} style={styles.cameraImg} />
-              <View style={styles.cameraOverlay}>
+              {prevImageUri && (
+                <Image source={{ uri: prevImageUri }} style={[styles.cameraImg, { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 0 }]} fadeDuration={0} />
+              )}
+              <Image source={{ uri: imageUri }} style={[styles.cameraImg, { zIndex: 1 }]} fadeDuration={0} />
+              <View style={[styles.cameraOverlay, { zIndex: 2 }]}>
                 <View style={styles.aiTag}>
                   <MaterialIcons name={isLiveCam ? "auto-awesome" : "videocam-off"} size={14} color={isLiveCam ? theme.colors.success : theme.colors.error} />
                   <Text style={[styles.aiTagText, !isLiveCam && { color: theme.colors.error }]}>
@@ -298,9 +376,23 @@ export const CaregiverDashboard = () => {
           );
         })}
 
-        <View style={{ height: 40 }} />
+        <View style={{ height: 80 }} />
       </ScrollView>
 
+      {/* Bottom Navigation */}
+      <View style={styles.bottomNav}>
+        <TouchableOpacity style={styles.navItem} onPress={() => {}}>
+          <MaterialIcons name="dashboard" size={28} color={theme.colors.primary} />
+          <Text style={styles.navTextActive}>Tổng quan</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={styles.navItem}
+          onPress={() => navigation.navigate('CaregiverProfile')}
+        >
+          <MaterialIcons name="person-outline" size={28} color={theme.colors.text.secondary} />
+          <Text style={styles.navText}>Hồ sơ</Text>
+        </TouchableOpacity>
+      </View>
 
     </SafeAreaView>
   );
@@ -346,13 +438,13 @@ const styles = StyleSheet.create({
   progressPercent: { fontSize: 18, fontWeight: 'bold', color: theme.colors.primary },
   liveBadge: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#FFEBEB', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 4 },
   liveText: { fontSize: 10, fontWeight: 'bold', color: theme.colors.primary },
-  cameraWrapper: { height: 200, borderRadius: theme.borderRadius.l, overflow: 'hidden', marginBottom: theme.spacing.m, position: 'relative' },
+  cameraWrapper: { aspectRatio: 16 / 9, width: '100%', borderRadius: theme.borderRadius.l, overflow: 'hidden', marginBottom: theme.spacing.m, position: 'relative' },
   cameraImg: { width: '100%', height: '100%' },
   cameraOverlay: { position: 'absolute', bottom: 0, left: 0, right: 0, padding: theme.spacing.m, backgroundColor: 'rgba(0,0,0,0.3)' },
   aiTag: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: 'rgba(255,255,255,0.9)', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 4, marginBottom: 4 },
   aiTagText: { fontSize: 10, fontWeight: 'bold', color: theme.colors.success },
   cameraLabel: { fontSize: 16, fontWeight: 'bold', color: theme.colors.text.inverse },
-  expandBtn: { position: 'absolute', top: 12, right: 12, backgroundColor: 'rgba(0,0,0,0.4)', padding: 6, borderRadius: 8 },
+  expandBtn: { position: 'absolute', top: 12, right: 12, backgroundColor: 'rgba(0,0,0,0.4)', padding: 6, borderRadius: 8, zIndex: 3 },
   sosOverlay: {
     ...StyleSheet.absoluteFillObject,
     zIndex: 9999,
@@ -395,5 +487,24 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: 'bold',
     color: '#FF0000',
+  },
+  bottomNav: {
+    flexDirection: 'row',
+    backgroundColor: theme.colors.surface,
+    paddingVertical: theme.spacing.m,
+    borderTopWidth: 1,
+    borderTopColor: theme.colors.border,
+    justifyContent: 'space-around',
+    position: 'absolute',
+    bottom: 0, left: 0, right: 0,
+  },
+  navItem: { alignItems: 'center', flex: 1 },
+  navText: {
+    fontSize: 12, fontWeight: 'bold',
+    color: theme.colors.text.secondary, marginTop: 4,
+  },
+  navTextActive: {
+    fontSize: 12, fontWeight: 'bold',
+    color: theme.colors.primary, marginTop: 4,
   },
 });
