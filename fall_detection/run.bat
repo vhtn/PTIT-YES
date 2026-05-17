@@ -1,0 +1,1 @@
+C:\Users\LENOVO\miniconda3\envs\fall\python.exe main.py

@@ -9,7 +9,8 @@ from ultralytics import YOLO
 from fall_detector import FallDetector
 
 # Cấu hình API Backend
-API_BASE_URL = "http://localhost:3000/api"
+# API_BASE_URL = "http://localhost:3000/api"
+API_BASE_URL = "https://an-gia-backend.onrender.com/api"
 COOLDOWN_SECONDS = 30
 
 def main():
@@ -50,7 +51,7 @@ def main():
     model = YOLO("yolov8n-pose.pt")
     
     # Khởi tạo Fall Detector với các ngưỡng cho trước
-    detector = FallDetector(aspect_ratio_threshold=1.5, spine_angle_threshold=40, drop_velocity_threshold=0.8)
+    detector = FallDetector(aspect_ratio_threshold=1.5, spine_angle_threshold=40, drop_velocity_threshold=0.5)
     
     # Mở webcam
     # Số 0 thường là webcam mặc định của máy
