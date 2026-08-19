@@ -1,46 +1,56 @@
-# Real-time Fall Detection (YOLOv8-Pose)
+# Phát hiện Té ngã Thời gian thực (MediaPipe Pose)
 
-Hệ thống phát hiện người ngã (Fall Detection) siêu nhẹ, thời gian thực.
-Sử dụng **YOLOv8n-pose** cho trích xuất khung xương (pose estimation) và suy diễn bằng luật (heuristic). Rất phù hợp cho máy tính cá nhân trang bị GPU NVIDIA như **GTX 1650** kết hợp **Webcam 1080p**.
+Hệ thống phát hiện người ngã (Fall Detection) thời gian thực, sử dụng **MediaPipe Pose**.
+Chạy trên CPU, không cần GPU NVIDIA hay PyTorch.
 
 ## Cấu trúc thư mục
-- `setup.bat`: Kịch bản cài đặt môi trường tự động cho Windows.
-- `setup.sh`: Kịch bản cài đặt môi trường cho Linux/Git Bash.
-- `fall_detector.py`: Core logic phát hiện ngã (tính toán góc, tỉ lệ).
-- `main.py`: File chạy chính, kết nối webcam và nhận diện.
 
-## Cài đặt Môi trường
-Mở Terminal (Command Prompt / PowerShell / Git Bash) tại thư mục `d:\2BillionIdea\fall_detection` và chạy kịch bản cài đặt:
+| File | Mô tả |
+|------|--------|
+| `fall_detector.py` | Core logic: nhận trực tiếp MediaPipe landmarks, tính góc cột sống, vận tốc rơi, state machine xác nhận ngã. |
+| `main.py` | Kết nối webcam, MediaPipe, hiển thị OpenCV, gửi SOS qua API + Socket.IO. |
+| `setup.bat` | Cài đặt thư viện trên Windows. |
+| `requirements.txt` | Danh sách dependencies. |
 
-**Trên Windows (Native CMD/PowerShell):**
+## Cài đặt (Windows)
+
 ```bat
+cd fall_detection
 setup.bat
 ```
 
-**Trên Linux / Git Bash:**
-```bash
-./setup.sh
+Hoặc cài thủ công:
+
+```bat
+pip install -r requirements.txt
 ```
 
-Kịch bản này sẽ:
-1. Tạo một môi trường conda tên là `fall_env` với Python 3.10.
-2. Cài đặt PyTorch với cấu hình CUDA 11.8 (Tối ưu cho card dòng GTX/RTX).
-3. Cài đặt các thư viện `ultralytics` (YOLO) và `opencv-python`.
+## Chạy
 
-## Chạy Chương trình
-Sau khi cài đặt xong, kích hoạt môi trường và chạy file chính:
-
-```bash
-conda activate fall_env
+```bat
 python main.py
 ```
 
-Lần đầu chạy, hệ thống sẽ tự động tải model siêu nhẹ `yolov8n-pose.pt` (chỉ khoảng vài MB).
-Nhấn phím `q` trên cửa sổ hình ảnh để thoát chương trình bất cứ lúc nào.
+Nhấn phím `q` trên cửa sổ hình ảnh để thoát.
 
-## Giải thích thuật toán Heuristic
-Logic nhận diện (nằm trong `fall_detector.py`) dựa vào 2 yếu tố chính:
-1. **Aspect Ratio (Tỷ lệ khung hình):** Tỷ lệ Chiều rộng / Chiều cao của khung bao (Bounding Box) quanh người. Nếu tỷ lệ > 1.5, người đang ở tư thế nằm ngang so với camera.
-2. **Spine Angle (Góc cột sống):** Góc giữa đường trung bình nối hông và vai so với mặt đất. Nếu góc này < 40 độ, người đó không đứng thẳng mà đang ngã hoặc nằm.
+## Thuật toán Heuristic
 
-Bạn có thể tùy chỉnh các thông số này trong `main.py` để phù hợp với góc đặt camera thực tế.
+MediaPipe theo dõi một người và trả về 33 landmark. `FallDetector` sử dụng trực tiếp các landmark này (vai, hông, gối, mắt cá) để:
+
+1. **Spine Angle (Góc cột sống):** Góc giữa đường nối vai–hông so với mặt đất. Nếu nhỏ hơn ngưỡng thì đang nằm.
+2. **Drop Velocity (Vận tốc rơi):** Vận tốc rơi của vai. Rơi nhanh + nằm lâu thì xác nhận ngã.
+3. **State Machine:** Drop trigger, theo dõi thời gian nằm, xác nhận ngã, gửi SOS.
+
+Các ngưỡng có thể chỉnh bằng thanh trượt (Trackbar) trong cửa sổ hiển thị.
+
+## Tích hợp Backend
+
+- Lấy `elderProfileId` từ `GET /api/elder/default`
+- Gửi SOS qua `POST /api/sos` khi phát hiện té ngã
+- Stream video qua Socket.IO event `video_frame` lên Caregiver Dashboard
+
+## Lưu ý
+
+- Hiện tại ưu tiên **một người** trong khung hình.
+- Nếu cần nhiều người, chuyển sang MediaPipe Tasks Pose Landmarker với `num_poses`.
+- Có thể tùy chỉnh các thông số trong `main.py` để phù hợp với góc đặt camera thực tế.
